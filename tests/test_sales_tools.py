@@ -15,7 +15,7 @@ import pytest
 
 pytest.importorskip("statsmodels")
 
-from stats_compass_core.sales import analysis, wording  # noqa: E402
+from stats_compass_core.sales import wording  # noqa: E402
 from stats_compass_core.sales.schema import (  # noqa: E402
     MAX_GROUPS,
     SalesColumns,
@@ -218,12 +218,12 @@ class TestLift:
         core = its_lift(
             values, (date(2026, 5, 14), date(2026, 6, 3)), kind="money", method="fourier", periods=(7, 365),
             noise_band="none", post_days=21, baseline_lookback_days=84, level=0.9,
-            seasonal_band_z=2.0, noise_band_z=2.5, real_change_alpha=0.05,
+            seasonal_band_z=2.0, noise_band_z=2.5, real_change_alpha=0.05, ranges="percent",
         )
         assert row.estimate_pct == core.estimate_pct
-        # Since 0.1.45 the percentage range is the engine's test inverted (the app's
-        # +13% to +51% widens with the lift); the engine gets the same in its own release.
-        assert row.interval_pct == pytest.approx(analysis._percent_range(core.estimate_pct, core.interval_pct))
+        # Since 0.1.45 the percentage range is the test inverted, and since 0.1.47 the
+        # engine gives the same ranges (ranges="percent"): one computation, so they agree exactly.
+        assert row.interval_pct == core.interval_pct and row.interval == core.interval_abs
         assert row.summary == "SUMMER40, 14 May \u2013 3 June 2026: +32%, 914,436 more than expected; likely between +11% and +63%. Real change."
 
     def test_from_a_promotion_calendar_by_group(self):

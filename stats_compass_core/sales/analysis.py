@@ -25,7 +25,9 @@ from stats_compass_core.sales.schema import (
     PromotionWindow,
 )
 from stats_compass_core.series import (
+    Closures,
     Insufficient,
+    closures,
     decompose,
     its_lift,
     month_effects,
@@ -45,7 +47,8 @@ POST_DAYS = 21
 SERIES_DAYS_BEFORE = 28
 SERIES_DAYS_AFTER = 21
 # A run of this many days or more with no sales, in a store that sells on most
-# days, is a closure: those days are left out as missing, not read as zero sales.
+# days, can be a closure: those days are left out as missing, not read as zero
+# sales (series.closures, which also asks that chance wouldn't give a run as long).
 CLOSURE_MIN_DAYS = 3
 # Under two years of history before a promotion, its season is read from one earlier year.
 ONE_YEAR_HISTORY_DAYS = 730
@@ -199,10 +202,17 @@ def judge_period(
         if pd.Timestamp(w.start) <= period_days[1] and pd.Timestamp(w.end) >= period_days[0]
     ]
     base = base.model_copy(update={"promotions_in_period": running})
-    dec = decompose(history, exclude=_exclusions(promotions), **_decompose_options(freq, week_label))
+    # Closures in the history are left out, so a period is judged against the
+    # store's trading days: weeks of £0 after it stops stay a real change.
+    options = _decompose_options(freq, week_label)
+    closed = _closures(history, freq)
+    if closed is not None and closed.runs:
+        history, options["max_gap_days"] = closed.values, closed.max_gap_days
+    dec = decompose(history, exclude=_exclusions(promotions), **options)
     facts = dec if isinstance(dec, Insufficient) else verdict(
         dec, period_values, kind=SERIES_KIND[kind], min_points=min_points, **CAL
     )
+    notes = [wording.closures(closed.runs)] if closed is not None and closed.runs else []
     if isinstance(facts, Insufficient):
         rows_before = values.dropna()
         rows_before = rows_before[rows_before.index < first]
@@ -218,7 +228,9 @@ def judge_period(
             "summary": summary,
             "insufficient_reason": facts.reason,
             # A product with no rows since says so; its trimmed weeks needn't be listed too.
-            "warnings": [] if summary.startswith("There are no sales") else _warnings(values, freq, dec),
+            "warnings": [] if summary.startswith("There are no sales") else (
+                _warnings(values, freq, dec, closed_days=_closed_days(dec, closed)) + notes
+            ),
         })
     low, high = facts.expected_range
     change_abs, change_pct = facts.change_vs_prior
@@ -236,7 +248,7 @@ def judge_period(
         "expected_high": high,
         "change_pct": change_pct,
         "p_value": facts.p_value,
-        "warnings": _warnings(values, freq, dec, facts),
+        "warnings": _warnings(values, freq, dec, facts, closed_days=_closed_days(dec, closed)) + notes,
     })
 
 
@@ -373,11 +385,12 @@ def lift(
     )
     options = _decompose_options(freq, week_label)
     method = options.pop("method")
-    values, closures, longest = _closures(group.values, window, freq)
-    if closures:
-        options["max_gap_days"] = longest
+    closed = _closures(group.values, freq, (window.start, window.end))
+    runs = closed.runs if closed is not None else []
+    if runs:
+        options["max_gap_days"] = closed.max_gap_days
     facts = its_lift(
-        values,
+        closed.values if closed is not None else group.values,
         (window.start, window.end),
         kind=SERIES_KIND[kind],
         method=method,
@@ -390,6 +403,9 @@ def lift(
         # The weeks after are always read, for the pull-forward check.
         series_days_before=SERIES_DAYS_BEFORE if include_series else 0,
         series_days_after=SERIES_DAYS_AFTER,
+        # The percentage range as the test inverted, the amount range as the test's
+        # percentage half-width of the expected total: the app's ranges (0.1.47).
+        ranges="percent",
         **CAL,
         **options,
     )
@@ -408,20 +424,11 @@ def lift(
             "summary": f"{name}, {wording.span(window.start, window.end)}: {reason}",
             "insufficient_reason": reason_code,
         })
-    # One basis for both ranges. The verdict and the percentage range rank the
-    # past errors as percentages of what was expected then; the series' amount
-    # range ranks them as raw amounts, which on a series that has grown (or
-    # shrunk) understates (or overstates) today's uncertainty. So the amount
-    # range shown is the test's percentage half-width applied to today's
-    # expected total. An amount's error (expected minus what would have sold)
-    # doesn't grow with the lift, so that range holds at any lift.
-    interval = facts.interval_abs
-    if facts.interval_pct is not None and facts.counterfactual_total > 0:
-        interval = (
-            facts.counterfactual_total * facts.interval_pct[0] / 100,
-            facts.counterfactual_total * facts.interval_pct[1] / 100,
-        )
-    interval_pct = _percent_range(facts.estimate_pct, facts.interval_pct)
+    # One basis for both ranges (its_lift's ranges="percent"): the verdict and
+    # the percentage range rank the past errors as percentages of what was
+    # expected, and the amount range is the test's percentage half-width of
+    # today's expected total, so it holds on a series that has grown.
+    interval, interval_pct = facts.interval_abs, facts.interval_pct
     value = wording.lift_value(facts.estimate_pct, facts.estimate_abs, kind, currency)
     amount_text = wording.lift_amount(facts.estimate_abs, kind, currency)
     range_text = wording.lift_range(facts.verdict, interval_pct, interval, kind, currency)
@@ -459,88 +466,39 @@ def lift(
         "periods_in_window": periods,
         "series": points if include_series else None,
         "warnings": (
-            _warnings(group.values, freq, facts, closed_days=sum((b - a).days + 1 for a, b in closures))
-            + _lift_notes(group.values, window, closures)
+            _warnings(group.values, freq, facts, closed_days=_closed_days(facts, closed))
+            + _lift_notes(group.values, window, runs)
         ),
     })
 
 
-def _percent_range(estimate_pct: float | None, interval_pct: tuple[float, float] | None) -> tuple[float, float | None] | None:
-    """The likely range in percent, as the test inverted.
+def _closures(values: pd.Series, freq: Freq, keep: tuple[date, date] | None = None) -> Closures | None:
+    """Runs of days with no sales as missing days (``series.closures``), daily only."""
+    if freq != "D":
+        return None
+    return closures(values, keep=keep, min_days=CLOSURE_MIN_DAYS, max_gap_days=MAX_GAP_DAYS["D"])
 
-    The test's range is the estimate plus or minus q, the 90% point of the
-    past errors as a percentage of what was expected. Those errors were
-    measured with no promotion; a lift L multiplies a window's percentage
-    error by (1 + L), so plus or minus q is too narrow for a large lift (on
-    UCI Online Retail II it held a +80% lift 65% of the time). The values of L
-    the test doesn't reject are those with |e − L| ≤ q(1 + L):
-    from (e − q)/(1 + q) to (e + q)/(1 − q), unbounded above when q ≥ 1.
-    It excludes zero exactly when |e| > q, as the test's range does.
+
+def _closed_days(result: Any, closed: Closures | None) -> int:
+    """Closure days the fit filled in, which the imputed days' warning counted.
+
+    Closures at either end of the history are trimmed, not filled: they aren't
+    in that count, so they mustn't come off it.
     """
-    if estimate_pct is None or interval_pct is None:
-        return interval_pct
-    e = estimate_pct / 100
-    q = max(e - interval_pct[0] / 100, interval_pct[1] / 100 - e)
-    low = 100 * (e - q) / (1 + q)
-    high = 100 * (e + q) / (1 - q) if q < 1 else None
-    return (low, high)
+    params = getattr(result, "params", None)
+    if closed is None or not closed.runs or not params:
+        return 0
+    fit = params.get("decomposition", params)  # a lift's, or the decomposition's own
+    first, last = pd.Timestamp(fit["start"]), pd.Timestamp(fit["end"])
+    return sum(len(pd.date_range(max(pd.Timestamp(a), first), min(pd.Timestamp(b), last))) for a, b in closed.runs)
 
 
-def _closures(values: pd.Series, window: PromotionWindow, freq: Freq) -> tuple[pd.Series, list[tuple[date, date]], int]:
-    """Runs of CLOSURE_MIN_DAYS or more days with no sales, as missing days.
-
-    Read as zeros, a closure drags down what's expected after it (on UCI
-    Online Retail II the Christmas closure made most January windows read as a
-    real change) and widens every range through the past errors around it.
-    As missing days, they're filled from the days either side for the fit,
-    and the baseline skips them. Only in a store that sells on most days
-    (the median day isn't zero), never inside the promotion, and not when the
-    series has a real gap longer than the limit (that says it's insufficient,
-    as before). Returns the series, the runs, and the gap limit to pass.
-    """
-    limit = MAX_GAP_DAYS[freq]
-    present = values.dropna()
-    if freq != "D" or present.empty or float(present.median()) <= 0:
-        return values, [], limit
-    full = values.reindex(pd.date_range(present.index.min(), present.index.max(), freq="D"))
-    if _longest_run(full.isna()) > limit:
-        return values, [], limit
-    start, end = pd.Timestamp(window.start), pd.Timestamp(window.end)
-    runs = []
-    zero = full.eq(0).to_numpy()
-    i = 0
-    while i < len(full):
-        if not zero[i]:
-            i += 1
-            continue
-        j = i
-        while j + 1 < len(full) and zero[j + 1]:
-            j += 1
-        a, b = full.index[i], full.index[j]
-        if j - i + 1 >= CLOSURE_MIN_DAYS and (b < start or a > end):
-            runs.append((a.date(), b.date()))
-        i = j + 1
-    if not runs:
-        return values, [], limit
-    for a, b in runs:
-        full.loc[pd.Timestamp(a):pd.Timestamp(b)] = float("nan")
-    return full, runs, max(limit, _longest_run(full.isna()))
-
-
-def _longest_run(mask: pd.Series) -> int:
-    longest = current = 0
-    for flag in mask.to_numpy():
-        current = current + 1 if flag else 0
-        longest = max(longest, current)
-    return longest
-
-
-def _lift_notes(values: pd.Series, window: PromotionWindow, closures: list[tuple[date, date]]) -> list[str]:
+def _lift_notes(values: pd.Series, window: PromotionWindow, runs: list[tuple[date, date]]) -> list[str]:
     """Notes on what the promotion was judged against: closures left out, one shortly before it, and one earlier year."""
     notes = []
-    if closures:
-        notes.append(wording.closures(closures))
-        since = [(window.start - b).days for _, b in closures if b < window.start]
+    if runs:
+        notes.append(wording.closures(runs))
+        since = [(window.start - b).days for _, b in runs if b < window.start]
         if since and min(since) <= REOPENING_DAYS:
             notes.append(wording.after_closure(min(since)))
     present = values.dropna()

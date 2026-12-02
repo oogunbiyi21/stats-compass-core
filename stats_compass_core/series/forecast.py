@@ -26,7 +26,6 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from scipy import stats
 
 from stats_compass_core.results import ToolWarning
 from stats_compass_core.series._common import Insufficient
@@ -83,6 +82,7 @@ def forecast(
         ``ForecastFacts``, or ``Insufficient(reason="TOO_SHORT")`` when the
         history holds fewer than ``min_origins`` origins.
     """
+    from scipy import stats
     if dec.unit == "week":
         raise ValueError("forecast needs daily input; weekly input is not supported yet")
     if horizon_days < 1:

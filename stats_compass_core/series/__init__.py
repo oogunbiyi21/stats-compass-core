@@ -7,10 +7,12 @@ always gives the same output; a shortage of data is returned as
 facts; wording them for a reader is the caller's job.
 
 statsmodels is imported only when a function needs it (install the
-``timeseries`` extra).
+``timeseries`` extra), and so is scipy: the sale calculator measures a
+promotion in the browser without it.
 """
 
 from stats_compass_core.series._common import Insufficient
+from stats_compass_core.series.closures import Closures, closures
 from stats_compass_core.series.customers import (
     GapFacts,
     RepeatRateFacts,
@@ -38,6 +40,7 @@ from stats_compass_core.series.seasonality import (
 from stats_compass_core.series.verdict import VerdictFacts, verdict
 
 __all__ = [
+    "Closures",
     "CounterfactualDay",
     "Decomposition",
     "ForecastFacts",
@@ -52,6 +55,7 @@ __all__ = [
     "RunFacts",
     "VerdictFacts",
     "WeeklyComponents",
+    "closures",
     "decompose",
     "detect_run",
     "forecast",

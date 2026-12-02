@@ -12,7 +12,6 @@ from dataclasses import dataclass
 from typing import Any, Literal, Sequence
 
 import numpy as np
-from scipy import stats
 
 from stats_compass_core.series._common import Insufficient
 
@@ -83,6 +82,7 @@ def repeat_rate(
         ``RepeatRateFacts`` or ``Insufficient(unit="customers",
         reason="TOO_FEW_CUSTOMERS")``.
     """
+    from scipy import stats
     counts = np.asarray(order_counts, dtype=int)
     n = len(counts)
     if n < min_customers:
@@ -137,6 +137,7 @@ def repeat_rate(
 def _compare(
     repeats: int, n: int, p0: float, comparison_n: int | None
 ) -> tuple[str, float]:
+    from scipy import stats
     if comparison_n is None:
         return "binomial", float(stats.binomtest(repeats, n, p0).pvalue)
     other_repeats = int(round(p0 * comparison_n))

@@ -32,7 +32,6 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
-from scipy import stats
 
 from stats_compass_core.results import ToolWarning
 from stats_compass_core.series._common import Insufficient
@@ -82,6 +81,7 @@ def month_effects(
         than 14 days of data, or a month's trend is not positive (an effect in
         percent of a level at or below zero means nothing).
     """
+    from scipy import stats
     if not 0 < level < 1:
         raise ValueError("level must be between 0 and 1")
 
