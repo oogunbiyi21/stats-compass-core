@@ -17,6 +17,15 @@ be a real change if it is outside both bands *and* survives a test:
    ``noise``.
 7. Too few days with data in the period: ``Insufficient``.
 
+A figure that can't go below zero (a count, a rate, or money whose history
+never has) has both bands floored there. A band is a normal approximation,
+and one whose lower edge had to be cut off at zero has stopped describing the
+figure near it: it can't vouch for a figure on the floor, so a figure there is
+inside neither band and the test decides. Without the floor, a store that
+stopped trading read ``expected`` from its fourth week of £0 (0.1.46): the
+zeros dragged the expectation down and the band reached below zero to take
+them in. ``params["band_floor"]`` is set only when a band was cut.
+
 The test runs on every call, whichever step decides, so its p-value can be
 read on its own: a caller can compare the test's false-alarm rate with the
 banded procedure's.
@@ -44,7 +53,6 @@ from typing import Any, Literal
 
 import numpy as np
 import pandas as pd
-from scipy import stats
 
 from stats_compass_core.results import ToolWarning
 from stats_compass_core.series._common import Insufficient
@@ -253,6 +261,16 @@ def verdict(
     change_abs = observed - prior
     change_pct = None if prior == 0 else 100 * change_abs / prior
 
+    expected_cut = noise_cut = False
+    if _cannot_go_below_zero(kind, dec):
+        expected_cut, noise_cut = expected_range[0] < 0, noise_range[0] < 0
+        if expected_cut:
+            expected_range = (0.0, expected_range[1])
+        if noise_cut:
+            noise_range = (0.0, noise_range[1])
+        if expected_cut or noise_cut:
+            params["band_floor"] = 0.0
+
     n_reference: int | None = None
     if kind == "money":
         reference = errors["error"].to_numpy() * scale
@@ -272,9 +290,9 @@ def verdict(
             _binomial_p(period[present], period_w[present], expected),
         )
 
-    if expected_range[0] <= observed <= expected_range[1]:
+    if _inside(observed, expected_range, expected_cut):
         outcome, decided_by = "expected", "expected_band"
-    elif noise_range[0] <= observed <= noise_range[1]:
+    elif _inside(observed, noise_range, noise_cut):
         outcome, decided_by = "noise", "noise_band"
     elif p_value < real_change_alpha:
         outcome, decided_by = "real change", "test"
@@ -355,6 +373,17 @@ def _aggregate(values: pd.Series, weights: pd.Series, how: Aggregate) -> float:
     return float((values * weights).sum() / total)
 
 
+def _cannot_go_below_zero(kind: Kind, dec: Decomposition) -> bool:
+    """A count or a rate can't; money can't if its history never has (refunds can take a day below)."""
+    return kind != "money" or float(np.nanmin(dec.base.to_numpy())) >= 0
+
+
+def _inside(observed: float, band: tuple[float, float], floored: bool) -> bool:
+    """Inside the band; a band cut at the floor doesn't hold a figure on it."""
+    low, high = band
+    return (low < observed if floored else low <= observed) and observed <= high
+
+
 def _change_sigma(dec: Decomposition, length: int, robust: bool = False) -> float:
     """Spread of the change between consecutive seasonally adjusted periods."""
     adjusted = (dec.observed - dec.seasonal).to_numpy()
@@ -382,6 +411,7 @@ def _dispersion(errors: pd.DataFrame) -> float:
 
 
 def _count_p(observed: float, expected: float, phi: float) -> tuple[str, float]:
+    from scipy import stats
     mu = max(float(expected), 1e-9)
     count = int(round(observed))
     if phi <= 1:
@@ -394,6 +424,7 @@ def _count_p(observed: float, expected: float, phi: float) -> tuple[str, float]:
 
 
 def _binomial_p(rates: pd.Series, n: pd.Series, expected_rate: float) -> float:
+    from scipy import stats
     trials = int(round(float(n.sum())))
     successes = int(round(float((rates * n).sum())))
     if trials == 0:

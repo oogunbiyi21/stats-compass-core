@@ -11,7 +11,6 @@ from __future__ import annotations
 import numpy as np
 import pandas as pd
 from pydantic import Field
-from scipy import stats
 
 from stats_compass_core.base import StrictToolInput
 from stats_compass_core.registry import registry
@@ -113,6 +112,7 @@ def chi_square_independence(
     Raises:
         ValueError: If columns are missing, not categorical, or have insufficient data
     """
+    from scipy import stats
     df = state.get_dataframe(params.dataframe_name)
     source_name = params.dataframe_name or state.get_active_dataframe_name()
 
@@ -202,6 +202,7 @@ def chi_square_goodness_of_fit(
     Raises:
         ValueError: If column is missing or expected frequencies don't match categories
     """
+    from scipy import stats
     df = state.get_dataframe(params.dataframe_name)
     source_name = params.dataframe_name or state.get_active_dataframe_name()
 

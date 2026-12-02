@@ -14,6 +14,7 @@ import pytest
 pytest.importorskip("statsmodels")
 
 from stats_compass_core.sales import analysis, wording  # noqa: E402
+from stats_compass_core.series.its import _test_inverted  # noqa: E402
 from stats_compass_core.state import DataFrameState  # noqa: E402
 from stats_compass_core.workflows.sales import PromotionLiftInput, promotion_lift  # noqa: E402
 
@@ -43,15 +44,15 @@ def lift(df: pd.DataFrame, start: str, end: str):
 class TestPercentRange:
     def test_the_test_inverted(self):
         # +80% with a half-width of 60 points: from (0.8 − 0.6)/1.6 to (0.8 + 0.6)/0.4.
-        assert analysis._percent_range(80.0, (20.0, 140.0)) == pytest.approx((12.5, 350.0))
+        assert _test_inverted(80.0, (20.0, 140.0)) == pytest.approx((12.5, 350.0))
 
     def test_it_excludes_zero_exactly_when_the_test_does(self):
         for e, q in ((30.0, 29.9), (30.0, 30.1), (-20.0, 19.0), (-20.0, 21.0)):
-            low, high = analysis._percent_range(e, (e - q, e + q))
+            low, high = _test_inverted(e, (e - q, e + q))
             assert (low > 0 or high < 0) == (abs(e) > q)
 
     def test_unbounded_above_when_the_half_width_reaches_100(self):
-        low, high = analysis._percent_range(150.0, (30.0, 270.0))
+        low, high = _test_inverted(150.0, (30.0, 270.0))
         assert high is None and low == pytest.approx(100 * (1.5 - 1.2) / 2.2)
         assert wording.lift_range("real change", (low, high), (0.0, 0.0), "money", "£") == "likely above +14%"
 
@@ -85,6 +86,15 @@ class TestClosures:
     def test_not_in_a_store_that_rarely_sells(self):
         row = lift(store(closed=False, zero_share=0.6), "2026-03-02", "2026-03-08")
         assert not any("closures" in w for w in row.warnings)
+
+    def test_not_runs_of_quiet_days_that_come_by_chance(self):
+        # No sales on 30% of days: runs of three come about every month by chance (0.1.45
+        # listed them as closures). Only a run that long chance wouldn't give counts.
+        row = lift(store(closed=False, zero_share=0.3), "2026-03-02", "2026-03-08")
+        assert not any("closures" in w for w in row.warnings)
+        row = lift(store(closed=True, zero_share=0.3), "2026-03-02", "2026-03-08")
+        assert any(w.startswith("Runs of days with no sales were taken as closures") and "– 3 January 2026" in w
+                   for w in row.warnings)  # the Christmas closures still count (a quiet day can extend one)
 
     def test_not_inside_the_promotion(self):
         df = store(closed=False)

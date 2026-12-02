@@ -7,7 +7,6 @@ from __future__ import annotations
 import math
 
 from pydantic import Field
-from scipy import stats
 
 from stats_compass_core.base import StrictToolInput
 from stats_compass_core.registry import registry
@@ -83,6 +82,7 @@ def t_test(state: DataFrameState, params: TTestInput) -> HypothesisTestResult:
     Raises:
         ValueError: If columns are missing or contain insufficient data
     """
+    from scipy import stats
     df = state.get_dataframe(params.dataframe_name)
     source_name = params.dataframe_name or state.get_active_dataframe_name()
 
@@ -164,6 +164,7 @@ def z_test(state: DataFrameState, params: ZTestInput) -> HypothesisTestResult:
     Raises:
         ValueError: If columns are missing or contain insufficient data
     """
+    from scipy import stats
     df = state.get_dataframe(params.dataframe_name)
     source_name = params.dataframe_name or state.get_active_dataframe_name()
 
