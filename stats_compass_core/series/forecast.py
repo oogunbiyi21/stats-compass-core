@@ -9,9 +9,10 @@
 - **Intervals.** At every past origin where the forecast can be tried, its
   error at each horizon, with the seasonal pattern read as it would have been
   known at that origin (the latest same-phase value before it). Daily
-  intervals are the per-horizon quantiles; monthly intervals are the
-  quantiles of each origin's errors summed over the same days. Exact over the
-  origins: nothing is simulated and no seed is needed.
+  intervals are the per-horizon quantiles. Monthly intervals, and the
+  interval of the first ``window_days`` together, come from each origin's
+  errors summed over the same days. Exact over the origins: nothing is
+  simulated and no seed is needed.
 - **Never narrowing.** Each side's distance from the point is the running
   maximum over the horizon, so ``lower <= mean <= upper`` always holds and no
   later day is more certain than an earlier one.
@@ -51,6 +52,25 @@ class ForecastMonth:
 
 
 @dataclass(frozen=True)
+class ForecastWindow:
+    """The first ``n_days`` of the forecast together, with their interval.
+
+    Built as a month is: the mean is the sum of the days' means, and the
+    interval comes from each past origin's errors summed over the same
+    horizons. Adding up the daily bounds instead would assume every day misses
+    the same way, which makes the range far too wide.
+    """
+
+    start: date
+    end: date
+    n_days: int
+    mean: float
+    lower: float
+    upper: float
+    wide: bool  # as a month's: (upper - lower) / mean above wide_ratio, or a mean at or below zero
+
+
+@dataclass(frozen=True)
 class ForecastFacts:
     points: list[ForecastPoint]
     months: list[ForecastMonth]
@@ -58,6 +78,9 @@ class ForecastFacts:
     method: str
     params: dict[str, Any]
     warnings: list[ToolWarning]
+    # The first ``window_days`` together (0.1.48); None when that is 0 or
+    # longer than the forecast.
+    window: ForecastWindow | None = None
 
 
 def forecast(
@@ -67,6 +90,7 @@ def forecast(
     level: float = 0.9,
     wide_ratio: float = 0.5,
     min_origins: int = 30,
+    window_days: int = 30,
 ) -> ForecastFacts | Insufficient:
     """Forecast the ``horizon_days`` after the decomposed history.
 
@@ -77,18 +101,22 @@ def forecast(
         wide_ratio: A month is flagged ``wide`` when its interval's width
             exceeds this share of its mean.
         min_origins: Fewest past origins to measure the error from.
+        window_days: The first days to total, with an interval of their own
+            (``ForecastFacts.window``). 0, or more than ``horizon_days``, gives
+            no window.
 
     Returns:
         ``ForecastFacts``, or ``Insufficient(reason="TOO_SHORT")`` when the
         history holds fewer than ``min_origins`` origins.
     """
-    from scipy import stats
     if dec.unit == "week":
         raise ValueError("forecast needs daily input; weekly input is not supported yet")
     if horizon_days < 1:
         raise ValueError("horizon_days must be at least 1")
     if not 0 < level < 1:
         raise ValueError("level must be between 0 and 1")
+    if window_days < 0:
+        raise ValueError("window_days must be 0 or more")
 
     errors = _horizon_errors(dec, horizon_days)
     annual_fallback = False
@@ -140,41 +168,31 @@ def forecast(
     labels = days.strftime("%Y-%m")
     for label in dict.fromkeys(labels):
         mask = labels == label
-        totals = errors[:, mask].sum(axis=1)
-        # The origins overlap: a month's totals from n origins hold only about
-        # n / n_days independent months, too few for tail quantiles. Use a
-        # prediction interval on that effective sample instead: t critical
-        # value x spread x sqrt(1 + 1/n_eff).
-        m_mid = float(np.median(totals))
-        n_eff = max(len(totals) / max(int(mask.sum()), 1), 2.0)
-        t_crit = float(stats.t.ppf(1 - tail, df=n_eff - 1))
-        m_half = t_crit * float(np.std(totals, ddof=1)) * float(np.sqrt(1 + 1 / n_eff))
-        m_low, m_high = m_mid - m_half, m_mid + m_half
-        total = float(base[mask].sum())
-        mid = total + m_mid
-        width = float(m_high - m_low)
+        mean, lower, upper, wide = _summed(errors, base, points, mask, tail, wide_ratio)
         months.append(
             ForecastMonth(
                 month=label,
-                mean=float(sum(p.mean for p, keep in zip(points, mask) if keep)),
-                lower=float(total + m_low),
-                upper=float(total + m_high),
-                wide=bool(mid <= 0 or width / mid > wide_ratio),
+                mean=mean,
+                lower=lower,
+                upper=upper,
+                wide=wide,
                 n_days=int(mask.sum()),
             )
         )
-        # The month's mean is the sum of its daily means, so it always equals
-        # what the daily points add up to; keep its interval around it.
-        last = months[-1]
-        if not last.lower <= last.mean <= last.upper:
-            months[-1] = ForecastMonth(
-                month=last.month,
-                mean=last.mean,
-                lower=min(last.lower, last.mean),
-                upper=max(last.upper, last.mean),
-                wide=last.wide,
-                n_days=last.n_days,
-            )
+
+    window = None
+    if 0 < window_days <= horizon_days:
+        mask = np.arange(horizon_days) < window_days
+        mean, lower, upper, wide = _summed(errors, base, points, mask, tail, wide_ratio)
+        window = ForecastWindow(
+            start=days[0].date(),
+            end=days[window_days - 1].date(),
+            n_days=window_days,
+            mean=mean,
+            lower=lower,
+            upper=upper,
+            wide=wide,
+        )
 
     params = {
         "annual_fallback": annual_fallback,
@@ -198,7 +216,46 @@ def forecast(
         method=f"{dec.method}+empirical_horizon_errors",
         params=params,
         warnings=warnings,
+        window=window,
     )
+
+
+def _summed(
+    errors: np.ndarray,
+    base: np.ndarray,
+    points: list[ForecastPoint],
+    mask: np.ndarray,
+    tail: float,
+    wide_ratio: float,
+) -> tuple[float, float, float, bool]:
+    """Days taken together: their mean, interval and ``wide`` flag.
+
+    A month and the first ``window_days`` are both built here, so they read
+    the same way.
+    """
+    from scipy import stats
+
+    totals = errors[:, mask].sum(axis=1)
+    # The origins overlap: a span's totals from n origins hold only about
+    # n / n_days independent spans, too few for tail quantiles. Use a
+    # prediction interval on that effective sample instead: t critical
+    # value x spread x sqrt(1 + 1/n_eff).
+    m_mid = float(np.median(totals))
+    n_eff = max(len(totals) / max(int(mask.sum()), 1), 2.0)
+    t_crit = float(stats.t.ppf(1 - tail, df=n_eff - 1))
+    m_half = t_crit * float(np.std(totals, ddof=1)) * float(np.sqrt(1 + 1 / n_eff))
+    m_low, m_high = m_mid - m_half, m_mid + m_half
+    total = float(base[mask].sum())
+    mid = total + m_mid
+    width = float(m_high - m_low)
+    mean = float(sum(p.mean for p, keep in zip(points, mask) if keep))
+    lower = float(total + m_low)
+    upper = float(total + m_high)
+    # The mean is the sum of the daily means, so it always equals what the
+    # daily points add up to; keep the interval around it.
+    if not lower <= mean <= upper:
+        lower, upper = min(lower, mean), max(upper, mean)
+    return mean, lower, upper, bool(mid <= 0 or width / mid > wide_ratio)
 
 
 def _horizon_errors(dec: Decomposition, horizon: int) -> np.ndarray:

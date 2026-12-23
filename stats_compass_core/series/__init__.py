@@ -28,6 +28,7 @@ from stats_compass_core.series.forecast import (
     ForecastFacts,
     ForecastMonth,
     ForecastPoint,
+    ForecastWindow,
     forecast,
 )
 from stats_compass_core.series.its import CounterfactualDay, LiftFacts, its_lift
@@ -46,6 +47,7 @@ __all__ = [
     "ForecastFacts",
     "ForecastMonth",
     "ForecastPoint",
+    "ForecastWindow",
     "GapFacts",
     "Insufficient",
     "LiftFacts",
