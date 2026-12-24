@@ -32,6 +32,7 @@ from stats_compass_core.series.forecast import (
     forecast,
 )
 from stats_compass_core.series.its import CounterfactualDay, LiftFacts, its_lift
+from stats_compass_core.series.means import MeanComparisonFacts, compare_means
 from stats_compass_core.series.runs import RunFacts, detect_run
 from stats_compass_core.series.seasonality import (
     MonthEffect,
@@ -51,6 +52,7 @@ __all__ = [
     "GapFacts",
     "Insufficient",
     "LiftFacts",
+    "MeanComparisonFacts",
     "MonthEffect",
     "MonthEffects",
     "RepeatRateFacts",
@@ -58,6 +60,7 @@ __all__ = [
     "VerdictFacts",
     "WeeklyComponents",
     "closures",
+    "compare_means",
     "decompose",
     "detect_run",
     "forecast",
