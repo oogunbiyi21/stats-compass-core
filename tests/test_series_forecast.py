@@ -125,3 +125,54 @@ class TestContract:
             assert key in facts.params, key
         assert len(facts.points) == 30
         assert facts.method == "mstl+empirical_horizon_errors"
+
+
+class TestFirstDays:
+    """The first ``window_days`` together (0.1.48): a span read as a month is."""
+
+    def test_thirty_days_from_the_first_forecast_day(self):
+        facts = forecast(decompose(_demo()))
+        w = facts.window
+        assert w is not None
+        assert (w.start, w.end, w.n_days) == (date(2026, 9, 28), date(2026, 10, 27), 30)
+        assert w.mean == sum(p.mean for p in facts.points[:30])
+        assert w.lower <= w.mean <= w.upper
+
+    def test_narrower_than_the_daily_bounds_added_up(self):
+        # Adding the daily bounds assumes every day misses the same way.
+        facts = forecast(decompose(_demo()))
+        w = facts.window
+        daily_width = sum(p.upper - p.lower for p in facts.points[:30])
+        assert 0 < w.upper - w.lower < daily_width
+
+    def test_a_window_that_is_a_whole_month_reads_as_that_month(self):
+        # History to 31 August: the forecast starts on 1 September, a 30-day month.
+        series = _demo().loc[:"2026-08-31"]
+        facts = forecast(decompose(series))
+        september = facts.months[0]
+        assert (september.month, september.n_days) == ("2026-09", 30)
+        w = facts.window
+        assert (w.mean, w.lower, w.upper, w.wide) == (
+            september.mean,
+            september.lower,
+            september.upper,
+            september.wide,
+        )
+
+    def test_other_lengths_and_none(self):
+        facts = forecast(decompose(_demo()), window_days=7)
+        assert facts.window.n_days == 7
+        assert facts.window.end == date(2026, 10, 4)
+        assert forecast(decompose(_demo()), window_days=0).window is None
+        assert forecast(decompose(_demo()), horizon_days=20).window is None
+        with pytest.raises(ValueError, match="window_days"):
+            forecast(decompose(_demo()), window_days=-1)
+
+    def test_points_and_months_do_not_depend_on_the_window(self):
+        dec = decompose(_demo())
+        without = forecast(dec, window_days=0)
+        with_window = forecast(dec, window_days=30)
+        assert without.points == with_window.points
+        assert without.months == with_window.months
+        assert without.params == with_window.params
+        assert without.n_origins == with_window.n_origins

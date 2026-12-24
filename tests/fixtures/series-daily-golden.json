@@ -4995,7 +4995,17 @@
     }
    ],
    "type": "ForecastFacts",
-   "warnings": []
+   "warnings": [],
+   "window": {
+    "end": "2026-10-27",
+    "lower": "2316224.551284818",
+    "mean": "3188008.2683737464",
+    "n_days": 30,
+    "start": "2026-09-28",
+    "type": "ForecastWindow",
+    "upper": "4270034.7474014945",
+    "wide": true
+   }
   },
   "forecast/mstl": {
    "method": "mstl+empirical_horizon_errors",
@@ -5684,7 +5694,17 @@
     }
    ],
    "type": "ForecastFacts",
-   "warnings": []
+   "warnings": [],
+   "window": {
+    "end": "2026-10-27",
+    "lower": "2499468.6871953337",
+    "mean": "3408799.060857637",
+    "n_days": 30,
+    "start": "2026-09-28",
+    "type": "ForecastWindow",
+    "upper": "4416009.085550117",
+    "wide": true
+   }
   },
   "forecast/stl": {
    "method": "stl+empirical_horizon_errors",
@@ -6373,7 +6393,17 @@
     }
    ],
    "type": "ForecastFacts",
-   "warnings": []
+   "warnings": [],
+   "window": {
+    "end": "2026-10-27",
+    "lower": "2510826.238343352",
+    "mean": "3377606.2737939563",
+    "n_days": 30,
+    "start": "2026-09-28",
+    "type": "ForecastWindow",
+    "upper": "4444563.8231833",
+    "wide": true
+   }
   },
   "insufficient/decompose_gap": {
    "has": 12,
