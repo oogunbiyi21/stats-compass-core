@@ -456,6 +456,7 @@ statistics out. They are built to run with nobody checking the output, so:
 | `its_lift` | a window's lift over its counterfactual (interrupted time series); optionally each day around it, observed against expected, for a chart |
 | `detect_run` | a run of same-direction weekly moves, judged against the series' own history |
 | `repeat_rate`, `median_gap` | a cohort's repeat share with an exact interval; the typical gap between orders |
+| `compare_means` | one group's mean against another's (for example spend after a first order): skew-corrected interval per group, Welch's test for the verdict |
 
 **How uncertainty is measured.** Intervals and tests come from the
 expectation's own past errors (`Decomposition.expectation_errors`): the same
